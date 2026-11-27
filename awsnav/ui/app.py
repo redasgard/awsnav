@@ -9,6 +9,7 @@ from textual.app import App
 from textual.binding import Binding
 from textual.command import Hit, Hits, Provider
 
+from awsnav import clipboard
 from awsnav.catalog import ItemContext
 from awsnav.session import AwsContext, ConnectionSettings
 from awsnav.ui.common import HelpModal, PickerModal
@@ -35,7 +36,10 @@ ModalScreen { align: center middle; }
 #picker-list { height: 1fr; }
 #detail { height: 1fr; }
 #detail-json { width: 3fr; border: round $primary 40%; padding: 0 1; }
+#detail-json:focus { border: round $accent; }
 #detail-side { width: 2fr; }
+#actions-filter { height: 3; border: tall $primary 40%; }
+#actions-filter:focus { border: tall $accent; }
 #actions { height: 1fr; border: round $primary 40%; }
 #actions:focus { border: round $accent; }
 .side-title { text-style: bold; padding: 0 1; }
@@ -98,8 +102,13 @@ class AwsNavApp(App):
     COMMANDS = App.COMMANDS | {ServiceCommands}
     BINDINGS = [
         Binding("ctrl+g", "change_region", "Region", priority=True),
-        Binding("ctrl+b", "bedrock_chat", "Bedrock chat", priority=True),
-        Binding("f2", "scan", "Scan regions"),
+        Binding("ctrl+b", "bedrock_chat", "Bedrock chat", show=False, priority=True),
+        Binding("f2", "scan", "Scan regions", show=False),
+        # Vim-style motions. Not priority bindings, so text inputs still receive these letters.
+        Binding("j", "vim('down')", show=False),
+        Binding("k", "vim('up')", show=False),
+        Binding("h", "vim('back')", show=False),
+        Binding("l", "vim('open')", show=False),
         Binding("f1", "help", "Help"),
         Binding("question_mark", "help", "Help", show=False),
         Binding("ctrl+q", "quit", "Quit", priority=True),
@@ -117,6 +126,18 @@ class AwsNavApp(App):
         self.push_screen(LoginScreen(self.settings, self.auto_connect))
 
     # -- context ------------------------------------------------------
+    def copy_to_clipboard(self, text: str) -> None:
+        """Copy via OSC 52 (for terminals that support it) and the system clipboard tool."""
+        super().copy_to_clipboard(text)
+        self.run_worker(partial(self._copy_to_system, text), thread=True, group="clipboard", exit_on_error=False)
+
+    def _copy_to_system(self, text: str) -> None:
+        problem = clipboard.copy_to_system(text)
+        if problem:
+            self.call_from_thread(
+                self.notify, f"Could not reach the system clipboard: {problem}", severity="warning"
+            )
+
     def set_context(self, ctx: AwsContext) -> None:
         self.ctx = ctx
 
@@ -157,6 +178,29 @@ class AwsNavApp(App):
             self.push_screen(operation_picker(self.ctx, service), chosen)
 
     # -- actions --------------------------------------------------------
+    async def action_vim(self, motion: str) -> None:
+        """j/k move the cursor (or scroll), l opens the selection, h goes back like Esc."""
+        if motion == "back":
+            active = self.screen.active_bindings.get("escape")
+            if active is not None and active.enabled:
+                await self.run_action(active.binding.action, active.node)
+            return
+        widget = self.focused
+        if widget is None:
+            return
+        names = {
+            "down": ("action_cursor_down", "action_scroll_down"),
+            "up": ("action_cursor_up", "action_scroll_up"),
+            "open": ("action_select_cursor", "action_select"),
+        }[motion]
+        for name in names:
+            method = getattr(widget, name, None)
+            if callable(method):
+                result = method()
+                if hasattr(result, "__await__"):
+                    await result
+                return
+
     def action_help(self) -> None:
         if not isinstance(self.screen, HelpModal):
             self.push_screen(HelpModal())

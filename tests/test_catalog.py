@@ -130,3 +130,13 @@ def test_params_template_and_prefill(catalog):
 def test_curated_defaults_avoid_public_images(catalog):
     assert catalog.default_params("ec2", "DescribeImages") == {"Owners": ["self"]}
     assert catalog.default_params("ec2", "DescribeVpcs") == {}
+
+
+def test_bare_identifier_params_are_matched_through_their_shape_name(catalog):
+    # DataZone Get* calls take `identifier`, typed EnvironmentId / ProjectId / DomainId.
+    ctx = ItemContext("datazone", "ListEnvironments", {"domainIdentifier": "dzd_1", "projectIdentifier": "prj"}, "items")
+    env = {"id": "env1", "name": "lakehouse", "projectId": "prj", "domainId": "dzd_1"}
+    related = {r.operation: r.params for r in catalog.related_operations(ctx, env)}
+    assert related["GetEnvironment"] == {"domainIdentifier": "dzd_1", "identifier": "env1"}
+    assert related["GetProject"] == {"domainIdentifier": "dzd_1", "identifier": "prj"}
+    assert related["GetDomain"] == {"identifier": "dzd_1"}

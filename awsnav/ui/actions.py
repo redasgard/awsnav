@@ -33,6 +33,28 @@ def custom_actions(ctx: ItemContext, item: Any) -> list[CustomAction]:
             actions.append(CustomAction("Preview object content", lambda s, b=bucket, k=key: preview_object(s, b, k)))
             actions.append(CustomAction("Download object…", lambda s, b=bucket, k=key: download_object(s, b, k)))
 
+    if service == "datazone":
+        from awsnav.ui.datazone import DataZoneProjectScreen, DataZoneProjectsScreen
+
+        region = ctx.region
+        if ctx.operation in ("ListDomains", "GetDomain") and isinstance(item.get("id"), str):
+            domain, name = item["id"], item.get("name")
+            actions.append(
+                CustomAction(
+                    "Browse projects",
+                    lambda s, d=domain, n=name: s.app.push_screen(DataZoneProjectsScreen(d, n, region=region)),
+                )
+            )
+        if ctx.operation in ("ListProjects", "GetProject") and isinstance(item.get("id"), str):
+            domain = item.get("domainId") or ctx.params.get("domainIdentifier")
+            if isinstance(domain, str):
+                actions.append(
+                    CustomAction(
+                        "Browse environments & members",
+                        lambda s, d=domain, p=item: s.app.push_screen(DataZoneProjectScreen(d, p, region=region)),
+                    )
+                )
+
     if service.startswith("bedrock"):
         model = bedrock_model_id(item)
         if model:

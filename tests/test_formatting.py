@@ -39,3 +39,52 @@ def test_to_json_handles_datetimes_and_bytes():
 def test_human_size():
     assert human_size(10) == "10 B"
     assert human_size(2048) == "2.0 KiB"
+
+
+def _lf_entry(resource, principal="arn:aws:iam::123456789012:role/Analyst"):
+    return {
+        "Principal": {"DataLakePrincipalIdentifier": principal},
+        "Resource": resource,
+        "Permissions": ["SELECT", "DESCRIBE"],
+        "PermissionsWithGrantOption": [],
+        "LastUpdated": dt.datetime(2024, 5, 6, 7, 8, 9),
+        "LastUpdatedBy": "arn:aws:iam::123456789012:user/admin",
+    }
+
+
+def test_lakeformation_permissions_show_principal_database_and_table():
+    rows = [
+        row_view(_lf_entry({"Table": {"CatalogId": "1", "DatabaseName": "sales", "Name": "orders"}})),
+        row_view(_lf_entry({"Database": {"CatalogId": "1", "Name": "sales"}}, principal="IAM_ALLOWED_PRINCIPALS")),
+        row_view(_lf_entry({"Table": {"DatabaseName": "hr", "TableWildcard": {}}})),
+        row_view(_lf_entry({"TableWithColumns": {"DatabaseName": "hr", "Name": "staff", "ColumnWildcard": {"ExcludedColumnNames": ["ssn"]}}})),
+        row_view(_lf_entry({"DataLocation": {"ResourceArn": "arn:aws:s3:::lake"}})),
+    ]
+    cols = choose_columns(rows, nouns={"permission"})
+    assert cols == ["Principal", "Database", "Table", "Resource", "Permissions", "LastUpdated"]
+    assert "LastUpdatedBy" not in cols
+    assert [(r["Principal"], r["Database"], r["Table"]) for r in rows[:4]] == [
+        ("arn:aws:iam::123456789012:role/Analyst", "sales", "orders"),
+        ("IAM_ALLOWED_PRINCIPALS", "sales", ""),
+        ("arn:aws:iam::123456789012:role/Analyst", "hr", "*"),
+        ("arn:aws:iam::123456789012:role/Analyst", "hr", "staff"),
+    ]
+    assert rows[3]["Resource"] == "columns: * except ssn"
+    assert rows[4]["Resource"] == "location: arn:aws:s3:::lake"
+    assert rows[0]["Permissions"] == "SELECT, DESCRIBE"
+
+
+def test_row_view_collapses_union_members():
+    # DataZone ListProjectMemberships: memberDetails is a user|group union.
+    users = row_view({"designation": "PROJECT_OWNER", "memberDetails": {"user": {"userId": "u-1"}}})
+    groups = row_view({"designation": "PROJECT_CONTRIBUTOR", "memberDetails": {"group": {"groupId": "g-1"}}})
+    assert users == {"designation": "PROJECT_OWNER", "memberDetails": "user: u-1"}
+    assert groups["memberDetails"] == "group: g-1"
+    assert set(choose_columns([users, groups])) == {"designation", "memberDetails"}
+
+
+def test_row_view_flattens_small_nested_structs():
+    row = row_view({"Id": "x", "Placement": {"AvailabilityZone": "us-east-1a", "Tenancy": "default"}, "Big": {str(i): i for i in range(10)}})
+    assert row["Placement.AvailabilityZone"] == "us-east-1a"
+    assert row["Placement.Tenancy"] == "default"
+    assert not any(k.startswith("Big") for k in row)

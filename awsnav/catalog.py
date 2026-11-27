@@ -311,9 +311,15 @@ def match_param_value(param: str, item_map: dict[str, tuple[str, Any]], nouns: s
     return None
 
 
+_BARE_ID_PARAMS = {"identifier", "id", "arn", "name"}
+
+
 def _fill_param(name: str, shape: Shape, item_map, nouns) -> Any:
     if shape.type_name in ("string", "integer", "long", "boolean"):
         value = match_param_value(name, item_map, nouns)
+        if value is None and name.lower() in _BARE_ID_PARAMS and shape.name.lower() != name.lower():
+            # A bare ``identifier`` (DataZone & co.) says what it is only in its shape name: ``EnvironmentId``.
+            value = match_param_value(shape.name, item_map, nouns)
         if value is None:
             return None
         if shape.type_name == "string" and not isinstance(value, str):

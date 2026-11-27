@@ -14,7 +14,7 @@ from botocore.response import StreamingBody
 
 from awsnav.catalog import Catalog, ItemContext, wrap_scalar_items
 
-DEFAULT_REGION = "us-east-1"
+DEFAULT_REGION = "ca-central-1"
 PREVIEW_BYTES = 64 * 1024
 
 

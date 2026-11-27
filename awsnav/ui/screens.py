@@ -15,7 +15,7 @@ from textual.widgets.option_list import Option
 
 from awsnav.catalog import ItemContext, is_read_only, operation_prefix, resource_label
 from awsnav.formatting import choose_columns, format_cell, row_view, to_json
-from awsnav.session import AwsContext, ConnectionSettings, OperationResult
+from awsnav.session import DEFAULT_REGION, AwsContext, ConnectionSettings, OperationResult
 from awsnav.ui.common import (
     BaseScreen,
     ConfirmModal,
@@ -26,9 +26,9 @@ from awsnav.ui.common import (
     TextViewer,
     TopBar,
     error_text,
-    json_renderable,
     save_text_dialog,
 )
+from awsnav.ui.jsontree import JsonTree
 
 
 # ---------------------------------------------------------------------------
@@ -93,7 +93,7 @@ class LoginScreen(BaseScreen):
         s.access_key = values["access_key"] or None
         s.secret_key = values["secret_key"] or None
         s.session_token = values["session_token"] or None
-        s.region = values["region"] or "us-east-1"
+        s.region = values["region"] or DEFAULT_REGION
         s.endpoint_url = values["endpoint_url"] or None
         self.query_one(StatusLine).ok("Verifying credentials with STS…")
         self.query_one("#connect", Button).disabled = True
@@ -144,7 +144,7 @@ class ServicesScreen(TableScreen):
         self.set_rows(["", "Service", "Name"], rows)
 
     def on_rows_rendered(self, shown: int, total: int) -> None:
-        self.status.ok(f"{shown} of {total} services · Enter to open · F2 scan regions · Ctrl+P to jump · F1 help")
+        self.status.ok(f"{shown} of {total} services · Enter to open · Ctrl+P to jump · F1 help")
 
     @work(thread=True, exclusive=True, exit_on_error=False)
     def _load_names(self) -> None:
@@ -340,12 +340,14 @@ class ResultScreen(TableScreen):
 # ---------------------------------------------------------------------------
 class DetailScreen(BaseScreen):
     BINDINGS = [
-        Binding("escape", "app.pop_screen", "Back"),
+        Binding("escape", "back", "Back"),
+        Binding("slash", "focus_filter", "Search actions"),
+        Binding("down", "focus_actions", show=False),
         Binding("x", "runner", "Run…"),
         Binding("y", "copy", "Copy JSON"),
         Binding("w", "save", "Save JSON"),
         Binding("r", "reload", "Reload"),
-        Binding("tab", "focus_next", show=False),
+        Binding("tab", "app.focus_next", "Switch pane"),
     ]
 
     def __init__(self, item: Any, ctx: ItemContext, *, title: str = "", reload: tuple[str, str, dict] | None = None) -> None:
@@ -355,6 +357,8 @@ class DetailScreen(BaseScreen):
         self.title_text = title
         self.reload_spec = reload
         self._actions: dict[str, Any] = {}
+        # (option id, prompt, lower-cased search text) for every action, in display order.
+        self._entries: list[tuple[str, str, str]] = []
 
     def crumbs_text(self) -> str:
         view = row_view(self.item) if isinstance(self.item, dict) else {}
@@ -374,10 +378,10 @@ class DetailScreen(BaseScreen):
         yield TopBar(classes="topbar")
         yield Crumbs(classes="crumbs")
         with Horizontal(id="detail"):
-            with VerticalScroll(id="detail-json"):
-                yield Static(json_renderable(self.item), id="json")
+            yield JsonTree(self.item, id="detail-json")
             with Vertical(id="detail-side"):
                 yield Label("Actions & related operations", classes="side-title")
+                yield Input(placeholder="Search actions…  (/ to focus, Esc to clear)", id="actions-filter")
                 yield OptionList(id="actions")
         yield StatusLine(classes="status")
         yield Footer()
@@ -400,30 +404,65 @@ class DetailScreen(BaseScreen):
         self.from_thread(self._show_actions, custom, related)
 
     def _show_actions(self, custom, related) -> None:
-        olist = self.query_one("#actions", OptionList)
-        olist.clear_options()
         self._actions = {}
-        options = []
+        self._entries = []
         for i, action in enumerate(custom):
             oid = f"c{i}"
             self._actions[oid] = action
-            options.append(Option(f"[b]★ {escape(action.label)}[/b]", id=oid))
+            self._entries.append((oid, f"[b]★ {escape(action.label)}[/b]", action.label.lower()))
         for i, rel in enumerate(related):
             oid = f"r{i}"
             self._actions[oid] = rel
             # List/Describe calls lead to more resources (▸); Get calls show one object.
             marker = "▸" if operation_prefix(rel.operation) in ("List", "Describe") else " "
             args = ", ".join(f"{k}={_param_text(v)}" for k, v in rel.params.items())
-            options.append(Option(f"{marker} {rel.operation}\n    [dim]{escape(args)}[/dim]", id=oid))
-        options.append(Option("  [i]Run any operation of this service… (x)[/i]", id="runner"))
-        olist.add_options(options)
-        olist.highlighted = 0
+            self._entries.append((oid, f"{marker} {rel.operation}\n    [dim]{escape(args)}[/dim]", f"{rel.operation} {args}".lower()))
+        self._render_actions()
         self.query_one(StatusLine).ok(
-            f"{len(custom) + len(related)} actions · Enter to run · x: any operation · y: copy JSON"
+            f"{len(custom) + len(related)} actions · Enter to run · /: search · x: any operation · y: copy JSON · Tab: browse the JSON"
         )
 
+    def _render_actions(self) -> None:
+        """Show the actions matching every word typed in the search box."""
+        terms = self.query_one("#actions-filter", Input).value.lower().split()
+        olist = self.query_one("#actions", OptionList)
+        olist.clear_options()
+        options = [Option(prompt, id=oid) for oid, prompt, hay in self._entries if all(t in hay for t in terms)]
+        if terms and not options:
+            options.append(Option("  [dim]No matching action[/dim]", id="none", disabled=True))
+        options.append(Option("  [i]Run any operation of this service… (x)[/i]", id="runner"))
+        olist.add_options(options)
+        olist.highlighted = 1 if options[0].disabled else 0
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "actions-filter":
+            self._render_actions()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "actions-filter":
+            olist = self.query_one("#actions", OptionList)
+            if olist.highlighted is not None:
+                self._run_option(olist.get_option_at_index(olist.highlighted).id)
+
+    def action_focus_filter(self) -> None:
+        self.query_one("#actions-filter", Input).focus()
+
+    def action_focus_actions(self) -> None:
+        self.query_one("#actions", OptionList).focus()
+
+    def action_back(self) -> None:
+        """Esc clears the search first, then leaves the search box, then goes back."""
+        flt = self.query_one("#actions-filter", Input)
+        if flt.value or self.focused is flt:
+            flt.value = ""
+            self.action_focus_actions()
+            return
+        self.app.pop_screen()
+
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        oid = event.option.id
+        self._run_option(event.option.id)
+
+    def _run_option(self, oid: str | None) -> None:
         if oid == "runner":
             self.action_runner()
             return
@@ -442,7 +481,7 @@ class DetailScreen(BaseScreen):
 
     def action_copy(self) -> None:
         self.app.copy_to_clipboard(to_json(self.item))
-        self.notify("JSON copied to clipboard (terminal must support OSC 52)")
+        self.notify("JSON copied to clipboard")
 
     def action_save(self) -> None:
         save_text_dialog(self, to_json(self.item), "resource.json")
@@ -474,7 +513,7 @@ class DetailScreen(BaseScreen):
 
     def _reloaded(self, raw: Any) -> None:
         self.item = raw
-        self.query_one("#json", Static).update(json_renderable(raw))
+        self.query_one("#detail-json", JsonTree).set_document(raw)
         self._compute_actions()
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from collections.abc import Callable
 
@@ -29,10 +30,6 @@ def _highlight(code: str, lexer: str) -> Text:
         spans.append(Span(span.start, span.end, Style(color=style.color, bold=style.bold, italic=style.italic)))
     text.spans = spans
     return text
-
-
-def json_renderable(value: Any) -> Text:
-    return _highlight(value if isinstance(value, str) else to_json(value), "json")
 
 
 def text_renderable(text: str, name: str = "") -> Text:
@@ -270,10 +267,26 @@ class TextViewer(BaseScreen):
     def compose(self) -> ComposeResult:
         yield TopBar(classes="topbar")
         yield Crumbs(classes="crumbs")
-        renderable = json_renderable(self._content) if self._is_json else text_renderable(self._text(), self._filename)
-        with VerticalScroll(id="viewer"):
-            yield Static(renderable)
+        document = self._document()
+        if document is not None:
+            from awsnav.ui.jsontree import JsonTree
+
+            yield JsonTree(document, id="viewer")
+        else:
+            with VerticalScroll(id="viewer"):
+                yield Static(text_renderable(self._text(), self._filename))
         yield Footer()
+
+    def _document(self) -> Any:
+        """The content as a JSON document to browse, or None to show plain text."""
+        if not self._is_json:
+            return None
+        if not isinstance(self._content, str):
+            return self._content
+        try:
+            return json.loads(self._content)
+        except ValueError:
+            return None
 
     def on_mount(self) -> None:
         self.refresh_crumbs()
@@ -281,7 +294,7 @@ class TextViewer(BaseScreen):
 
     def action_copy(self) -> None:
         self.app.copy_to_clipboard(self._text())
-        self.notify("Copied to clipboard (terminal must support OSC 52)")
+        self.notify("Copied to clipboard")
 
     def action_save(self) -> None:
         default = self._filename.rsplit("/", 1)[-1] if self._filename else "output.json"
@@ -432,6 +445,8 @@ HELP_TEXT = """\
   Esc           clear the filter, then go back one level
   /             filter the current list (all words must match)
   ↑ ↓ PgUp PgDn move;  Tab moves between panes
+  j / k         move down / up (vim style)
+  l / h         open the selection / go back (like Enter / Esc)
   Ctrl+P        command palette: jump to any service by name
 
 [b]Everywhere[/b]
@@ -453,8 +468,18 @@ HELP_TEXT = """\
 
 [b]Details[/b]
   Enter         run the selected related operation / action
+  /             search the actions (all words must match); Esc clears
   x             run any operation prefilled from this resource
+  Tab           switch between the JSON and the actions
   y             copy JSON        w   save JSON to a file
+
+[b]JSON tree (details, raw responses)[/b]
+  ↑ ↓ / j k     move            Enter / Space   fold or unfold
+  → / ←         unfold / fold (or jump to the parent)
+  e             unfold / fold everything below the cursor
+  y             copy the value (on the root: the whole JSON)
+  Y             copy the key    p   copy the path (.Tags[0].Value)
+  Enter on a long or multi-line string shows it in full
   r             reload (when the data came from a Get/Describe call)
 
 [b]Scan results[/b]

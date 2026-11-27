@@ -1,12 +1,17 @@
 """End-to-end UI tests: the real Textual app driven by a pilot against moto."""
 
+import datetime
+
 import boto3
 from botocore.stub import Stubber
 
+from awsnav.catalog import ItemContext
 from awsnav.session import ConnectionSettings
 from awsnav.ui.app import AwsNavApp
 from awsnav.ui.bedrock import ChatScreen
+from awsnav.ui.datazone import DataZoneProjectScreen, DataZoneProjectsScreen
 from awsnav.ui.common import ConfirmModal, HelpModal, PickerModal, TextViewer
+from awsnav.ui.jsontree import JsonTree
 from awsnav.ui.s3 import S3BrowserScreen
 from awsnav.ui.screens import DetailScreen, LoginScreen, OperationsScreen, ResultScreen, RunnerScreen, ServicesScreen
 
@@ -24,6 +29,7 @@ async def wait_for(pilot, cond, timeout=15.0):
 
 
 def make_app(**kw):
+    kw.setdefault("region", "us-east-1")  # where the moto fixtures create resources
     return AwsNavApp(ConnectionSettings(access_key="testing", secret_key="testing", **kw), auto_connect=True)
 
 
@@ -247,6 +253,72 @@ async def test_bedrock_foundation_model_offers_chat(aws):
         assert app.screen.query_one("#model").value == "anthropic.test"
 
 
+async def test_datazone_domain_projects_environments_and_members(aws):
+    now = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+    dom = "dzd_abc123"
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        await connected(pilot)
+        stub = Stubber(app.ctx.client("datazone"))
+        stub.add_response(
+            "list_domains",
+            {"items": [{"id": dom, "name": "Sales", "arn": "arn:aws:datazone:us-east-1:123456789012:domain/" + dom,
+                        "managedAccountId": "123456789012", "status": "AVAILABLE", "createdAt": now}]},
+            {},
+        )
+        stub.add_response(
+            "list_projects",
+            {"items": [
+                {"domainId": dom, "id": "prj2", "name": "zeta", "createdBy": "u", "createdAt": now, "updatedAt": now},
+                {"domainId": dom, "id": "prj1", "name": "alpha", "createdBy": "u", "createdAt": now, "updatedAt": now},
+            ]},
+            {"domainIdentifier": dom},
+        )
+        project_params = {"domainIdentifier": dom, "projectIdentifier": "prj1"}
+        stub.add_response(
+            "list_environments",
+            {"items": [{"projectId": "prj1", "id": "env1", "domainId": dom, "createdBy": "u", "name": "lakehouse",
+                        "provider": "Amazon SageMaker", "awsAccountId": "123456789012", "awsAccountRegion": "us-east-1",
+                        "status": "ACTIVE"}]},
+            project_params,
+        )
+        stub.add_response(
+            "list_project_memberships",
+            {"members": [
+                {"memberDetails": {"user": {"userId": "usr1"}}, "designation": "PROJECT_OWNER"},
+                {"memberDetails": {"group": {"groupId": "grp1"}}, "designation": "PROJECT_CONTRIBUTOR"},
+            ]},
+            project_params,
+        )
+        stub.add_response(
+            "get_user_profile",
+            {"domainId": dom, "id": "usr1", "details": {"sso": {"username": "jdoe", "firstName": "J", "lastName": "Doe"}}},
+            {"domainIdentifier": dom, "userIdentifier": "usr1"},
+        )
+        stub.add_response("get_group_profile", {"domainId": dom, "id": "grp1", "groupName": "analysts"},
+                          {"domainIdentifier": dom, "groupIdentifier": "grp1"})
+        stub.activate()
+        app.push_screen(ResultScreen("datazone", "ListDomains"))
+        await wait_for(pilot, lambda: isinstance(app.screen, ResultScreen) and app.screen.result is not None)
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: isinstance(app.screen, DetailScreen) and app.screen._actions)
+        assert list(app.screen._actions.values())[0].label == "Browse projects"
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: isinstance(app.screen, DataZoneProjectsScreen) and app.screen.table.row_count == 2)
+        assert app.screen.highlighted_payload()["name"] == "alpha"  # sorted by name
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: isinstance(app.screen, DataZoneProjectScreen) and app.screen.table.row_count == 3)
+        rows = [r[1] for r in app.screen._rows]
+        assert rows[0][:3] == ["environment", "lakehouse", "ACTIVE"]
+        assert rows[1][:3] == ["member (user)", "jdoe (J Doe)", "PROJECT_OWNER"]
+        assert rows[2][:3] == ["member (group)", "analysts", "PROJECT_CONTRIBUTOR"]
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: isinstance(app.screen, DetailScreen) and app.screen._actions)
+        ops = [getattr(a, "operation", "") for a in app.screen._actions.values()]
+        assert "GetEnvironment" in ops
+        stub.assert_no_pending_responses()
+
+
 async def test_command_palette_provider_lists_services(aws):
     from awsnav.ui.app import ServiceCommands
 
@@ -307,3 +379,134 @@ async def test_scan_ui_finds_resources_and_drills_down_in_their_region(aws):
         await pilot.press("s")
         await wait_for(pilot, lambda: isinstance(app.screen, TextViewer))
         assert "eu-west-1" in app.screen._text()
+
+
+async def test_vim_keys_move_open_and_go_back(aws):
+    boto3.client("sqs", region_name="us-east-1").create_queue(QueueName="vim-queue")
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        await connected(pilot)
+        await app.workers.wait_for_complete()  # the service names reload redraws the table
+        await pilot.pause()
+        screen = app.screen
+        screen.table.focus()
+        await pilot.press("j", "j")
+        assert screen.table.cursor_row == 2
+        await pilot.press("k")
+        assert screen.table.cursor_row == 1
+        # Letters typed into the filter are text, not motions.
+        screen.query_one("#filter").focus()
+        await pilot.press(*"sqs")
+        assert screen.query_one("#filter").value == "sqs"
+        screen.table.focus()
+        screen.table.move_cursor(row=0)
+        await pilot.press("l")
+        await wait_for(pilot, lambda: isinstance(app.screen, OperationsScreen) and app.screen.service == "sqs")
+        await pilot.press("down")  # this screen starts in the filter; move to the list
+        await pilot.press("h")
+        await wait_for(pilot, lambda: isinstance(app.screen, ServicesScreen))
+
+
+JSON_ITEM = {
+    "domainId": "dzd_abc",
+    "createdAt": datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc),
+    "details": {"sso": {"username": "jdoe"}},
+    "glossaryTerms": ["t1", "t2"],
+    "description": "line one\nline two",
+}
+
+
+async def test_detail_json_navigate_and_copy(aws):
+    app = make_app()
+    copied = []
+    async with app.run_test(size=SIZE) as pilot:
+        await connected(pilot)
+        app.copy_to_clipboard = copied.append
+        app.push_screen(DetailScreen(JSON_ITEM, ItemContext(service="datazone", operation="GetProject", params={})))
+        await wait_for(pilot, lambda: isinstance(app.screen, DetailScreen) and app.focused is app.screen.query_one("#actions"))
+        await pilot.press("tab")
+        tree = app.screen.query_one(JsonTree)
+        assert app.focused is tree
+        assert tree.cursor_node is tree.root
+
+        await pilot.press("y")  # the root: whole document
+        assert '"domainId": "dzd_abc"' in copied[-1]
+        assert '"createdAt": "2026-01-01T00:00:00+00:00"' in copied[-1]
+
+        await pilot.press("down")
+        await pilot.press("Y")
+        assert copied[-1] == "domainId"
+        await pilot.press("y")
+        assert copied[-1] == "dzd_abc"
+
+        await pilot.press("j", "j")  # vim keys move in the tree too
+        assert tree.cursor_node.data == ("details",)
+        await pilot.press("y")
+        assert copied[-1] == '{\n  "sso": {\n    "username": "jdoe"\n  }\n}'
+        await pilot.press("right", "right", "right")  # into details.sso.username
+        assert tree.cursor_node.data == ("details", "sso", "username")
+        await pilot.press("p")
+        assert copied[-1] == ".details.sso.username"
+        await pilot.press("left")  # from a leaf, back up to the parent
+        assert tree.cursor_node.data == ("details", "sso")
+        await pilot.press("left")  # then fold it
+        assert tree.cursor_node.data == ("details", "sso") and not tree.cursor_node.is_expanded
+        await pilot.press("left")  # and up again
+        assert tree.cursor_node.data == ("details",)
+
+        tree.move_cursor(next(n for n in tree.root.children if n.data == ("description",)))
+        await pilot.press("enter")  # multi-line strings open in full
+        await wait_for(pilot, lambda: isinstance(app.screen, TextViewer))
+        assert app.screen._text() == "line one\nline two"
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: isinstance(app.screen, DetailScreen))
+
+
+async def test_raw_viewer_is_a_json_tree(aws, no_system_clipboard):
+    app = make_app()
+    copied = no_system_clipboard  # what reached the OS clipboard tool (clip.exe on WSL)
+    async with app.run_test(size=SIZE) as pilot:
+        await connected(pilot)
+        app.push_screen(TextViewer("raw", {"Items": [{"id": 1}, {"id": 2}]}))
+        await wait_for(pilot, lambda: isinstance(app.screen, TextViewer) and app.screen.query(JsonTree))
+        await pilot.press("down", "down", "down", "down")
+        assert app.screen.query_one(JsonTree).cursor_node.data == ("Items", 1)
+        await pilot.press("y")
+        await app.workers.wait_for_complete()
+        assert copied[-1] == '{\n  "id": 2\n}'
+        assert app.clipboard == copied[-1]  # and sent via OSC 52 as well
+
+
+async def test_detail_actions_search(aws):
+    ec2 = boto3.client("ec2", region_name="us-east-1")
+    ec2.run_instances(ImageId="ami-12345678", MinCount=1, MaxCount=1)
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        await connected(pilot)
+        app.open_service("ec2")
+        await wait_for(pilot, lambda: isinstance(app.screen, OperationsScreen))
+        await pilot.press(*"describeinstances", "enter")
+        await wait_for(pilot, lambda: isinstance(app.screen, ResultScreen) and app.screen.result is not None)
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: isinstance(app.screen, DetailScreen) and app.screen._actions)
+        detail = app.screen
+        olist = detail.query_one("#actions")
+        total = olist.option_count
+
+        # Letters that are shortcuts elsewhere (x, y, l, k) go into the search box, not to the bindings.
+        await pilot.press("slash", *"xylk")
+        assert app.screen is detail
+        assert detail.query_one("#actions-filter").value == "xylk"
+        assert [olist.get_option_at_index(i).id for i in range(olist.option_count)] == ["none", "runner"]
+
+        await pilot.press("escape")  # clears the search
+        assert detail.query_one("#actions-filter").value == ""
+        assert olist.option_count == total
+        assert app.focused is olist
+
+        await pilot.press("slash", *"instance status")
+        shown = [detail._actions.get(olist.get_option_at_index(i).id) for i in range(olist.option_count)]
+        ops = [getattr(a, "operation", None) for a in shown if a is not None]
+        assert "DescribeInstanceStatus" in ops and all("Status" in op for op in ops)
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: isinstance(app.screen, ResultScreen) and app.screen.operation == ops[0])

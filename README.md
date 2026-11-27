@@ -122,7 +122,8 @@ types and dates first; ARNs and URLs last. `/` filters as you type.
 
 A resource's details show its full JSON next to everything you can do with it.
 Calls marked `▸` lead to more resources, and they chain: bucket, object, object
-tags.
+tags. Press `Tab` to move into the JSON: it is a tree you can fold, and you can
+copy any value, key, path or sub-object from it.
 
 ![Instance details: syntax-highlighted JSON on the left, related operations prefilled with the instance's IDs on the right](https://raw.githubusercontent.com/redasgard/awsnav/main/docs/screenshots/detail.png)
 
@@ -232,7 +233,7 @@ your keys.
 
 | Option | Meaning |
 | --- | --- |
-| `--region` | Starting region (`$AWS_REGION`, then `us-east-1`). Switch any time with `Ctrl+G`. |
+| `--region` | Starting region (`$AWS_REGION`, then `ca-central-1`). Switch any time with `Ctrl+G`. |
 | `--profile` | Use a named profile instead of keys. |
 | `--endpoint-url` | Send every call to another endpoint, such as LocalStack at `http://localhost:4566`. |
 | `--max-items` | Items fetched per list call. Default 500. |
@@ -247,6 +248,8 @@ your keys.
 | type, then `Enter` | filter the list and open the selection |
 | `Esc` | clear the filter, then go back one level |
 | `/` | filter the current list (every word must match) |
+| `j` / `k` | move down / up (vim style) |
+| `l` / `h` | open the selection / go back, like `Enter` / `Esc` |
 | `Ctrl+P` | jump to any service by name |
 | `Ctrl+G` | change region |
 | `F2` | scan regions for active resources |
@@ -256,6 +259,9 @@ your keys.
 | `x` | run any operation, prefilled from the current resource |
 | `r` / `v` / `e` | in a list: refresh / raw JSON / edit parameters and run again |
 | `y` / `w` | in details: copy JSON / save JSON to a file |
+| `Tab` | in details: switch between the JSON and the actions |
+| `y` / `Y` / `p` | in a JSON tree: copy the value / key / path under the cursor |
+| `←` / `→` / `e` | in a JSON tree: fold / unfold / unfold everything below |
 | `p` / `d` / `b` | in S3: preview / download / bucket details |
 | `s` / `E` / `w` | in scan results: summary / failed calls / export |
 | `Ctrl+R` | run the operation, or start the scan |

@@ -14,7 +14,7 @@ def test_keys_from_environment_auto_connect():
 def test_no_credentials_shows_login():
     settings, auto = parse([], {})
     assert settings.access_key is None and auto is False
-    assert settings.region == "us-east-1"
+    assert settings.region == "ca-central-1"
     assert settings.allow_write is False
 
 

@@ -20,6 +20,14 @@ def isolated_aws_env(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
 
 
+@pytest.fixture(autouse=True)
+def no_system_clipboard(monkeypatch):
+    """Tests must not overwrite the developer's real clipboard."""
+    copied = []
+    monkeypatch.setattr("awsnav.clipboard.copy_to_system", lambda text: copied.append(text))
+    return copied
+
+
 @pytest.fixture
 def aws():
     from moto import mock_aws
@@ -32,4 +40,4 @@ def aws():
 def ctx(aws):
     from awsnav.session import AwsContext, ConnectionSettings
 
-    return AwsContext(ConnectionSettings(access_key="testing", secret_key="testing"))
+    return AwsContext(ConnectionSettings(access_key="testing", secret_key="testing", region="us-east-1"))
